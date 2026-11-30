@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 2026-11-30
+
+- Adopt Aria's localization and application composition modules.
+- Build the application and its tests against Aria 3.4.1, Mira 1.4.0 and OpenSSL 4.1.0 with ForgeRecipes 0.1.11.
+
 ## 0.2.0
 
 - Select the published Aria 3.2.0 and Mira 1.1.1 dependencies.

@@ -4,7 +4,7 @@
 
 [依赖更新完整指南](docs/dependencies.md) — 版本固定、选择性更新、离线、回退与提交步骤。
 
-当前版本 **0.2.0** · Aria **3.1.1**
+当前版本 **0.3.0** · Aria **3.4.1**
 
 **工业级 C++23 Agent 工具框架 GUI** · 基于 [Aria](https://github.com/dqsjqian/Aria) (C++23 MVVM)
 
@@ -125,7 +125,7 @@ python scripts/build.py --test
 
 默认从 `dependencies.json` 的已解析锁准备源码和 SDK；构建不自动选择新版本。`FORGEDEPS_HOME` 可覆盖已注册工作区。源码位于工作区 `sources/`，Aria 和第三方产物位于 `build/<name>/<target>/`；应用直接链接此处，每个目标只保留当前产物。版本、编译器、ABI、源码或配方变化会触发显式构建替换，失败保留旧产物。
 
-本地化与应用组装使用 Aria 3.3.0 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.1.9 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
+本地化与应用组装使用 Aria 3.4.1 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.1.11 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
 
 `--aria-root /path/to/Aria`（CMake 的 `ARIA_DIR`，Tutorial 为 `ARIA_ROOT`）提供可编辑源码；其内容仍被哈希并编译进共享 SDK，不再嵌入应用子目录。Qt、NDK 和 Apple SDK 由用户安装，实际工具链与 Qt 内容进入产物身份。更新版本使用 `scripts/ci/update_dependencies.py`，审查并提交锁文件。
 

@@ -10,26 +10,26 @@ and [English update guide](docs/dependency-updates.en.md).
 
 | Component | Current resolution | License | Use |
 |---|---|---|---|
-| [Aria](https://github.com/dqsjqian/Aria) | 3.1.1 | MIT | Framework, bindings and Qt adapter. |
-| [Mira](https://github.com/dqsjqian/Mira) | 1.0.0 | MIT | HTTP/1.1 and TLS client transport; HTTP/2 and HTTP/3 are disabled. |
+| [Aria](https://github.com/dqsjqian/Aria) | 3.4.1 | MIT | Framework, bindings and Qt adapter. |
+| [Mira](https://github.com/dqsjqian/Mira) | 1.4.0 | MIT | HTTP/1.1 and TLS client transport; HTTP/2 and HTTP/3 are disabled. |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | Messages, tools, settings and storage. |
-| [OpenSSL](https://github.com/openssl/openssl) | 4.0.3 | Apache-2.0 | TLS through Mira; the bundled source build is static. |
+| [OpenSSL](https://github.com/openssl/openssl) | 4.1.0 | Apache-2.0 | TLS through Mira; the bundled source build is static. |
 | [Qt Core, Gui and Widgets](https://doc.qt.io/qt-6/licensing.html) | Selected installed Qt 6 SDK | LGPL-3.0-only, with GPL/commercial alternatives as specified upstream | Desktop UI and platform plugins. |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT; embedded portions under Boost-1.0 | Available in the shared dependency file for Aria tests; embedded Aria tests are disabled by default. |
 
-Aria's selected [LICENSE](https://github.com/dqsjqian/Aria/blob/a56ad396433f5278fba81d920ddd86d1fe5aa923/LICENSE)
+Aria's selected [LICENSE](https://github.com/dqsjqian/Aria/blob/v3.4.1/LICENSE)
 and third-party notices apply to its code. Mira's
-[LICENSE](https://github.com/dqsjqian/Mira/blob/9386d89d2a259303a0a2c3b1539a5cb0e3fc0be5/LICENSE)
+[LICENSE](https://github.com/dqsjqian/Mira/blob/v1.4.0/LICENSE)
 credits Copyright (c) 2026 dqsjqian. nlohmann/json's
 [LICENSE.MIT](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT)
 credits Copyright (c) 2013–2025 Niels Lohmann; embedded MIT portions additionally
 credit Evan Nemerson (2016–2021, Hedley), Florian Loitsch (2009, `to_chars`),
 Björn Hoehrmann (2008–2009), and The Abseil Authors (2018).
-Mira 1.0.0 also supplies its own third-party inventory; WebSocket, HTTP/2 and
+Mira 1.4.0 also supplies its own third-party inventory; WebSocket, HTTP/2 and
 HTTP/3 are disabled here, so their zlib/ng-series dependencies are not added to
 this build. The enabled HTTP/1 and TLS path requires OpenSSL.
 OpenSSL's selected
-[LICENSE.txt](https://github.com/openssl/openssl/blob/af1775b60dfa141a4ad762585052cabeb9f37e9e/LICENSE.txt)
+[LICENSE.txt](https://github.com/openssl/openssl/blob/2f4e3a5fec05394068cfa7379890ab552483a8a6/LICENSE.txt)
 contains Apache-2.0; that source archive has no separate `NOTICE` file.
 OpenSSL's Text::Template 1.56 is a build-only tool under GPL-1.0-or-later or
 Artistic-1.0, not an AriaAgent runtime library.
