@@ -20,6 +20,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QEvent>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QListWidget>
 #include <QPushButton>
@@ -57,6 +59,72 @@ struct DispatcherScope {
     ~DispatcherScope() { aria::runtime::set_main_dispatcher(std::move(previous)); }
 };
 
+// No provider, credentials or external tools. Deliberately return the same
+// tool call ID on different turns: a replay must match only its own group.
+class ScriptedClient final : public agent::LlmClient {
+public:
+    std::string complete(const agent::MessageList&, const nlohmann::json&) override {
+        throw std::logic_error("unexpected summary");
+    }
+    void complete_stream(const agent::MessageList& log, const nlohmann::json&,
+                         const std::function<void(const agent::StreamEvent&)>& receive) override {
+        agent::StreamEvent event;
+        if (log.back().role == agent::Role::User) {
+            event.tool_calls.push_back({"fixture", "confirm_sample", "{}"});
+        } else {
+            event.delta = "reply";
+        }
+        event.finish = true;
+        receive(event);
+    }
+};
+
+void verify_turns(const std::shared_ptr<aria::i18n::LocaleContext>& locale, const QString& directory) {
+    agent::SessionStore store(locale, directory.toStdString());
+    agent::ToolTraceStore trace;
+    agent::ToolRegistry registry;
+    registry.register_tool({"confirm_sample", "fixture", {{"type", "object"}}, false, true,
+        [](const nlohmann::json&, agent::ToolContext&) { return nlohmann::json::object(); }});
+    qputenv("ARIA_WORKSPACE_WRITE", "1");
+    int prompts = 0;
+    {
+        ChatViewModel chat(registry, store, trace, locale, std::make_unique<ScriptedClient>());
+        chat.approval_ui = [&](const std::string&, const std::string&) { ++prompts; return false; };
+        auto settle = [&] {
+            QElapsedTimer timer;
+            timer.start();
+            while (chat.busy.get() && timer.elapsed() < 5000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            require(!chat.busy.get(), "turn did not settle");
+        };
+        chat.send("first");
+        settle();
+        require(prompts == 1 && trace.trace().size() == 1 && !trace.trace().at(0)->ok,
+                "approval denial is recorded as a failure");
+        const auto first = store.current_id();
+        require(store.create_session() && store.switch_session(first), "reload fixture history");
+        require(trace.trace().size() == 1 && !trace.trace().at(0)->ok && !trace.trace().at(0)->result.empty(),
+                "tool result and status survive a real reload");
+        chat.send("second");
+        // Force a switch before dispatching any callbacks, even though the Qt
+        // controls normally disallow it. The cancelled turn must not leak.
+        require(store.create_session(), "create replacement session");
+        settle();
+        require(store.current_history().empty() && chat.messages.empty() && trace.trace().empty(),
+                "stale callbacks do not write to another session");
+        require(store.load(first).back().content == "second" && prompts == 1,
+                "outgoing input persisted and obsolete prompt discarded");
+        chat.send("stop");
+        chat.stop();
+        settle();
+        require(store.current_history().back().role == agent::Role::User && prompts == 1,
+                "stop neither triggers approval nor persists a reply");
+        chat.send("destroy");
+    }
+    drain_events();
+    require(prompts == 1, "destroyed chat cannot request approval");
+}
+
 void verify_shell(QApplication& app, const char* resource_root) {
     QTemporaryDir temporary(QDir::tempPath() + "/ariaagent-qt-smoke-XXXXXX");
     require(temporary.isValid(), "create isolated shell data");
@@ -79,6 +147,7 @@ void verify_shell(QApplication& app, const char* resource_root) {
 
     ServiceHub hub;
     auto locale = agent::make_app_locale(resource_root);
+    verify_turns(locale, temporary.filePath("turn-fixtures"));
     hub.register_instance(locale);
     auto texts = std::make_shared<AppText>(locale);
     hub.register_instance(texts);
@@ -107,6 +176,16 @@ void verify_shell(QApplication& app, const char* resource_root) {
                 "real feature manifest constructs every shell ViewModel");
         auto settings = provider.get_as<SettingsVm>("settings");
         require(settings != nullptr, "real settings ViewModel is cached");
+        auto chat = provider.get_as<ChatViewModel>("chat");
+        auto* send = window.findChild<QPushButton*>("sendCircle");
+        auto* new_chat = button_with_text(window, texts->text("new_chat"));
+        chat->busy = true;
+        drain_events();
+        require(send && send->isEnabled() && !new_chat->isEnabled(),
+                "busy changes keep stop available and block session switches");
+        chat->busy = false;
+        drain_events();
+        require(new_chat->isEnabled(), "controls restored after turn");
 
         for (const auto* language : {"zh-CN", "en", "zh-CN"}) {
             settings->language = language;

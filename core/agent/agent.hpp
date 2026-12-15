@@ -25,6 +25,7 @@ struct AgentCallbacks {
     // implementations must marshal to the UI and block for the answer.
     std::function<bool(const std::string& tool_name,
                        const std::string& args_summary)> on_approval;
+    std::stop_token stop{};
 };
 
 // The engine is intentionally UI- and provider-agnostic: it talks to an
@@ -69,7 +70,7 @@ public:
     // Summarise a conversation prefix into a compact replacement message.
     // Used by compaction to keep long sessions within the context window.
     // Returns the summary text; throws on API error.
-    std::string summarize(const MessageList& prefix);
+    std::string summarize(const MessageList& prefix, std::stop_token stop = {});
 
     // Override the base system prompt while preserving tool-specific guidance.
     void set_system_prompt(std::string prompt);

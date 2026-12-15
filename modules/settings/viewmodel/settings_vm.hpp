@@ -25,7 +25,7 @@ public:
 
     /// Persist + apply. Writes via the SettingsStore, switches the i18n
     /// language, and emits settings_saved (shell restyles theme/language).
-    void save();
+    bool save();
 
     // ── Model page ─────────────────────────────────────────────────────────
     aria::Property<std::string> base_url;
@@ -34,7 +34,7 @@ public:
     aria::Property<std::vector<std::string>> models;
 
     /// Select and persist an already configured model.
-    void select_model(const std::string& value);
+    bool select_model(const std::string& value);
 
     // ── General page ───────────────────────────────────────────────────────
     aria::Property<std::string> system_prompt;

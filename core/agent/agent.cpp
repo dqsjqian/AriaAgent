@@ -142,7 +142,9 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
 
     if (cb.on_phase) cb.on_phase(AgentPhase::Thinking);
 
+    client().set_stop_token(cb.stop);
     for (int round = 0; round < cfg_.max_tool_rounds; ++round) {
+        if (cb.stop.stop_requested()) return {};
         // ── Ask the model (streaming text; tool_calls may also arrive) ──
         std::string assistant_text;
         std::vector<ToolCallInfo> pending_tool_calls;
@@ -187,7 +189,9 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
             // before the matching role=tool result messages.
             messages.push_back(assistant_msg);
 
-            ToolContext ctx{workspace_root_, workspace_access_, nullptr};
+            std::atomic<bool> cancelled{false};
+            std::stop_callback cancel(cb.stop, [&] { cancelled = true; });
+            ToolContext ctx{workspace_root_, workspace_access_, &cancelled};
 
             // Execution model (ported from harness tool-calls.ts):
             //  * concurrency-safe tools run on a bounded parallel pool;
@@ -196,13 +200,14 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
             //    force everything to serialize for deterministic output).
             const bool any_exclusive = [&] {
                 for (const auto& tc : assistant_msg.tool_calls)
-                    if (!registry_.is_concurrency_safe(tc.name)) return true;
+                    if (!registry_.is_concurrency_safe(tc.name) || registry_.requires_approval(tc.name)) return true;
                 return false;
             }();
 
             const size_t n = assistant_msg.tool_calls.size();
             std::vector<std::string> results(n);
-            std::vector<bool> succeeded(n, true);
+            // Distinct elements must be independently writable by the pool.
+            std::vector<unsigned char> succeeded(n, 1);
             std::vector<int64_t> durations(n, 0);
 
             auto execute_one = [&](size_t i) {
@@ -211,8 +216,9 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
                 std::string result_text;
 
                 // Approval gate: dangerous tools must be confirmed first.
-                if (registry_.requires_approval(tc.name) && cb.on_approval) {
-                    if (!cb.on_approval(tc.name, tc.args)) {
+                if (cb.stop.stop_requested()) return;
+                if (registry_.requires_approval(tc.name)) {
+                    if (!cb.on_approval || !cb.on_approval(tc.name, tc.args)) {
                         auto t1 = std::chrono::steady_clock::now();
                         durations[i] = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
                         results[i] = "error: user denied approval for tool '" + tc.name + "'";
@@ -222,9 +228,11 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
                 }
 
                 try {
+                    if (cb.stop.stop_requested()) return;
                     json args = json::parse(tc.args.empty() ? "{}" : tc.args);
                     auto r = registry_.run(tc.name, args, ctx);
                     if (r) {
+                        if (r->contains("error") && !r->at("error").is_null()) succeeded[i] = false;
                         result_text = r->dump();
                     } else {
                         result_text = "error: unknown tool '" + tc.name + "'";
@@ -259,6 +267,7 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
                 for (auto& th : threads) th.join();
             }
 
+            if (cb.stop.stop_requested()) return {};
             for (size_t i = 0; i < n; ++i) {
                 const auto& tc = assistant_msg.tool_calls[i];
                 ToolCallRecord rec;
@@ -272,7 +281,7 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
                 if (cb.on_tool_call) cb.on_tool_call(rec);
 
                 // Tool result message (role=tool) referencing the call id.
-                messages.push_back({Role::Tool, results[i], {}, tc.id, results[i], false});
+                messages.push_back({Role::Tool, results[i], {}, tc.id, results[i], false, rec.succeeded});
             }
             continue;   // loop: send updated conversation back to the model
         }
@@ -293,7 +302,8 @@ std::string AgentEngine::run(MessageList& messages, const AgentCallbacks& cb) {
     throw std::runtime_error(msg);
 }
 
-std::string AgentEngine::summarize(const MessageList& prefix) {
+std::string AgentEngine::summarize(const MessageList& prefix, std::stop_token stop) {
+    client().set_stop_token(std::move(stop));
     MessageList request;
     request.push_back({Role::System,
         "You are a conversation summariser. Compress the following chat "

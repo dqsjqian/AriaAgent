@@ -1,57 +1,58 @@
 // AriaAgent — ChatViewModel implementation (framework-agnostic core).
 #include "chat/viewmodel/chat_view_model.hpp"
-
 #include "agent/shell_tools.hpp"
-
 #include <aria/runtime/dispatcher.hpp>
-
+#include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <future>
+#include <utility>
 
 namespace {
+// A session switch cancels the operation even if the user immediately switches
+// back. Completion still runs on cancellation, but never after VM destruction.
+struct Turn {
+    std::weak_ptr<int> lifetime;
+    std::stop_token stop;
+    std::string session;
 
-// Marshal a closure to the main (UI) thread via aria's dispatcher; the
-// Qt shell installs a QtDispatcher at startup, iOS/Android install their
-// own — the VM stays platform-agnostic.
-template <typename F>
-void post_to_ui(F&& f) {
-    auto d = aria::runtime::main_dispatcher();
-    if (d->is_main_thread()) {
-        f();
-    } else {
-        d->post(std::forward<F>(f));
+    template<class F> void post(F f, bool completion = false) const {
+        aria::runtime::main_dispatcher()->post([turn = *this, f = std::move(f), completion]() mutable {
+            if (turn.lifetime.expired() || (!completion && turn.stop.stop_requested())) return;
+            f();
+        });
     }
-}
+};
 
+bool legacy_success(const std::string& result) {
+    if (result.empty() || result.starts_with("error:")) return false;
+    const auto parsed = nlohmann::json::parse(result, nullptr, false);
+    return !parsed.contains("error");
+}
 } // namespace
 
-ChatViewModel::ChatViewModel(agent::ToolRegistry& registry,
-                             agent::SessionStore& sessions,
+ChatViewModel::ChatViewModel(agent::ToolRegistry& registry, agent::SessionStore& sessions,
                              agent::ToolTraceStore& trace,
-                             std::shared_ptr<aria::i18n::LocaleContext> locale)
+                             std::shared_ptr<aria::i18n::LocaleContext> locale,
+                             std::unique_ptr<agent::LlmClient> client)
     : BaseVm(std::move(locale)), registry_(registry),
-      engine_(registry_, agent::AgentEngine::Config{}),
-      sessions_(sessions),
-      trace_(trace) {
-    streaming_text = "";
-    phase_text = "";
+      engine_(registry_, agent::AgentEngine::Config{}, std::move(client)),
+      sessions_(sessions), trace_(trace) {
     busy = false;
-
-    // When the session store changes (create/switch/delete) the UI list must
-    // be rebuilt from the (new) current log.
-    session_sub_ = sessions_.session_changed.connect(
-        [this] { reload_messages(); });
+    session_sub_ = sessions_.session_changed.connect([this] {
+        stop();
+        reload_messages();
+    });
     reload_messages();
 }
 
 ChatViewModel::~ChatViewModel() {
-    stop();
-    sessions_.persist_current();
+    lifetime_.reset();
+    stop_.request_stop();
+    if (worker_ && worker_->joinable()) worker_->join();
 }
 
-void ChatViewModel::reload_model_settings() {
-    model_settings_dirty_ = true;
-}
+void ChatViewModel::reload_model_settings() { model_settings_dirty_ = true; }
 
 bool ChatViewModel::set_workspace(const std::string& root, int access) {
     if (running_ || compacting_) return false;
@@ -61,185 +62,161 @@ bool ChatViewModel::set_workspace(const std::string& root, int access) {
         }
         engine_.set_workspace(root, access);
         return true;
-    } catch (const std::exception&) {
-        return false;
-    }
+    } catch (const std::exception&) { return false; }
 }
 
-// ── Reload from the current session log ─────────────────────────────────────
 void ChatViewModel::reload_messages() {
+    streaming_row_.reset();
     messages.clear();
     trace_.clear();
     const auto& history = sessions_.current_history();
-    for (const auto& m : history) {
-        if (m.role == agent::Role::User) {
-            push_user(m.content);
-        } else if (m.role == agent::Role::Tool) {
-            messages.push_back(std::make_shared<UiMessage>(
-                UiMessage{agent::Role::Tool, "Tool",
-                          tr("msg_tool"), m.tool_result, true, "tool"}));
-        } else if (m.role == agent::Role::Assistant) {
-            if (m.tool_calls.empty()) {
-                push_assistant(m.content);
-            } else {
-                for (const auto& tc : m.tool_calls) {
-                    trace_.trace().push_back(std::make_shared<UiToolCall>(
-                        UiToolCall{tc.name, tc.args, "", true}));
-                    messages.push_back(std::make_shared<UiMessage>(
-                        UiMessage{agent::Role::Tool, "Tool",
-                                  tr("msg_tool_prefix") + tc.name,
-                                  tc.args, true, tc.name}));
-                }
-                // Text attached to an assistant tool-call message is an
-                // intermediate plan, not a user-facing final answer.
+    for (size_t i = 0; i < history.size(); ++i) {
+        const auto& m = history[i];
+        if (m.role == agent::Role::User) push_user(m.content);
+        if (m.role != agent::Role::Assistant) continue;
+        if (m.tool_calls.empty()) push_assistant(m.content);
+        for (const auto& tc : m.tool_calls) {
+            agent::ToolCallRecord rec;
+            rec.id = tc.id;
+            rec.name = tc.name;
+            rec.args = tc.args;
+            rec.succeeded = false;
+            // Call IDs may be reused in later rounds. Only match this group.
+            for (size_t j = i + 1; j < history.size() && history[j].role == agent::Role::Tool; ++j) {
+                const auto& result = history[j];
+                if (result.tool_call_id != tc.id) continue;
+                rec.result = result.tool_result.empty() ? result.content : result.tool_result;
+                rec.succeeded = result.tool_succeeded ? *result.tool_succeeded : legacy_success(rec.result);
+                break;
             }
+            push_tool(rec);
         }
     }
     phase_text = "";
     streaming_text = "";
 }
 
-// ── Send / stop ─────────────────────────────────────────────────────────────
 void ChatViewModel::send(const std::string& input) {
     if (input.empty() || running_ || compacting_) return;
+    // Only a completed worker can be reaped here. stop() does not join the UI.
     if (worker_ && worker_->joinable()) worker_->join();
     worker_.reset();
-    if (model_settings_dirty_.exchange(false)) {
-        engine_.reload_client();
-    }
-
-    // Settings module writes these env vars on save; pick up any updates.
-    // When unset, fall back to the localized default so the model gets a
-    // prompt in the user's language even before they open Settings.
-    if (const char* p = std::getenv("ARIA_LLM_SYSTEM_PROMPT"); p && *p) {
-        engine_.set_system_prompt(p);
+    if (model_settings_dirty_.exchange(false)) engine_.reload_client();
+    const char* prompt = std::getenv("ARIA_LLM_SYSTEM_PROMPT");
+    engine_.set_system_prompt(prompt && *prompt ? prompt : tr("default_system_prompt"));
+    auto& history = sessions_.current_history();
+    if (!history.empty() && history.front().role == agent::Role::System) {
+        history.front().content = engine_.system_prompt();
     } else {
-        engine_.set_system_prompt(tr("default_system_prompt"));
+        history.insert(history.begin(), {agent::Role::System, engine_.system_prompt(), {}, "", "", false});
     }
-
+    history.push_back({agent::Role::User, input, {}, "", "", false});
+    if (!sessions_.persist_current()) {
+        history.pop_back();
+        const auto message = tr("storage_error");
+        phase_text = message;
+        error_occurred.emit(message);
+        return;
+    }
+    stop_ = std::stop_source{};
+    const Turn turn{lifetime_, stop_.get_token(), sessions_.current_id()};
+    auto snapshot = history;
     running_ = true;
     skill_loaded_this_run_ = false;
     busy = true;
     phase_text = tr("phase_thinking");
-
-    // Keep an existing conversation's system message synchronized with the
-    // current settings and tool guidance before sending the next turn.
-    auto& history = sessions_.current_history();
-    if (history.empty()) {
-        history.push_back({agent::Role::System, engine_.system_prompt(), {}, "", "", false});
-    } else if (history.front().role == agent::Role::System) {
-        history.front().content = engine_.system_prompt();
-    } else {
-        history.insert(history.begin(),
-                       {agent::Role::System, engine_.system_prompt(), {}, "", "", false});
-    }
-    history.push_back({agent::Role::User, input, {}, "", "", false});
     push_user(input);
-
-    streaming_row_ = std::make_shared<UiMessage>(
-        UiMessage{agent::Role::Assistant, "Agent",
-                  tr("msg_agent"), "", false, ""});
+    streaming_row_ = std::make_shared<UiMessage>(UiMessage{agent::Role::Assistant, "Agent",
+                                                         tr("msg_agent"), "", false, ""});
     messages.push_back(streaming_row_);
     streaming_text = "";
 
-    // Engine runs off the UI thread; callbacks hop back to UI via dispatcher.
-    worker_ = std::make_unique<std::thread>([this] {
+    // The worker never accesses the mutable SessionStore or UI collections.
+    worker_ = std::make_unique<std::thread>([this, turn, log = std::move(snapshot)]() mutable {
         agent::AgentCallbacks cb;
-        cb.on_text_delta = [this](const std::string& d) {
-            post_to_ui([this, d] {
-                if (stop_) return;
-                streaming_text = streaming_text.get() + d;
-                if (streaming_row_) {
-                    streaming_row_->text = streaming_text.get();
-                    messages.replace_at(messages.size() - 1, streaming_row_);
-                }
+        cb.stop = turn.stop;
+        cb.on_text_delta = [this, turn](const std::string& delta) {
+            turn.post([this, delta] {
+                if (!streaming_row_) return;
+                streaming_text = streaming_text.get() + delta;
+                streaming_row_->text = streaming_text.get();
+                messages.replace_at(messages.size() - 1, streaming_row_);
             });
         };
-        cb.on_tool_call = [this](const agent::ToolCallRecord& rec) {
-            if (rec.name == "use_skill" && rec.succeeded) {
-                skill_loaded_this_run_ = true;
-            }
-            post_to_ui([this, rec] {
-                if (stop_) return;
+        cb.on_tool_call = [this, turn](const agent::ToolCallRecord& rec) {
+            if (rec.name == "use_skill" && rec.succeeded) skill_loaded_this_run_ = true;
+            turn.post([this, rec] {
                 phase_text = tr("phase_tooling") + " (" + rec.name + ")";
-                if (streaming_row_) {
-                    messages.remove_at(messages.size() - 1);
-                    streaming_row_.reset();
-                }
+                if (streaming_row_) messages.remove_at(messages.size() - 1);
                 streaming_text = "";
                 push_tool(rec);
-                streaming_row_ = std::make_shared<UiMessage>(
-                    UiMessage{agent::Role::Assistant, "Agent",
-                              tr("msg_agent"), "", false, ""});
+                streaming_row_ = std::make_shared<UiMessage>(UiMessage{agent::Role::Assistant, "Agent",
+                                                                     tr("msg_agent"), "", false, ""});
                 messages.push_back(streaming_row_);
             });
         };
-        cb.on_phase = [this](agent::AgentPhase p) {
-            post_to_ui([this, p] {
-                if (stop_) return;
-                switch (p) {
-                    case agent::AgentPhase::Thinking:  phase_text = tr("phase_thinking"); break;
-                    case agent::AgentPhase::Tooling:   phase_text = tr("phase_tooling");  break;
-                    default:                           phase_text = "";          break;
+        cb.on_phase = [this, turn](agent::AgentPhase phase) {
+            turn.post([this, phase] {
+                switch (phase) {
+                    case agent::AgentPhase::Thinking: phase_text = tr("phase_thinking"); break;
+                    case agent::AgentPhase::Tooling: phase_text = tr("phase_tooling"); break;
+                    default: phase_text = ""; break;
                 }
             });
         };
-        cb.on_approval = [this](const std::string& tool,
-                                const std::string& args) {
-            // Full Access skips ordinary confirmations, but never treats a
-            // loaded Skill document as user approval for dangerous actions.
+        cb.on_approval = [this, turn](const std::string& tool, const std::string& args) {
+            if (turn.stop.stop_requested()) return false;
             if (!skill_loaded_this_run_) {
-                if (const char* mode = std::getenv("ARIA_WORKSPACE_WRITE");
-                    mode && *mode == '2') {
-                    return true;
-                }
+                if (const char* mode = std::getenv("ARIA_WORKSPACE_WRITE"); mode && *mode == '2') return true;
             }
-            // The VIEW owns the approval prompt. The worker must wait for the
-            // UI answer without capturing stack references into a queued task.
-            if (!approval_ui) return false;
             auto answer = std::make_shared<std::promise<bool>>();
             auto future = answer->get_future();
-            post_to_ui([this, tool, args, answer] {
-                answer->set_value(approval_ui && approval_ui(tool, args));
+            turn.post([this, tool, args, answer] {
+                bool allowed = false;
+                try { if (approval_ui) allowed = approval_ui(tool, args); }
+                catch (...) { /* an unavailable approval UI must fail closed */ }
+                answer->set_value(allowed);
             });
-            return future.get();
+            // The UI may already be shutting down and no longer pumping posts.
+            while (!turn.stop.stop_requested()) {
+                if (future.wait_for(std::chrono::milliseconds(20)) == std::future_status::ready)
+                    return future.get() && !turn.stop.stop_requested();
+            }
+            return false;
         };
-        cb.on_error = [this](const std::string& e) {
-            post_to_ui([this, e] {
-                finalize_error(e);
-                error_occurred.emit(e);
-            });
-        };
-
-        try {
-            engine_.run(sessions_.current_history(), cb);  // appends reply
-        } catch (const std::exception& ex) {
-            post_to_ui([this, msg = std::string(ex.what())] {
-                finalize_error(msg);
-                error_occurred.emit(msg);
-            });
-            return;
-        }
-        post_to_ui([this] {
+        std::string error;
+        // run() throws after reporting engine errors. Use one terminal path.
+        try { engine_.run(log, cb); }
+        catch (const std::exception& ex) { error = ex.what(); }
+        turn.post([this, turn, log = std::move(log), error = std::move(error)]() mutable {
+            if (turn.stop.stop_requested() || sessions_.current_id() != turn.session) {
+                finish_cancelled();
+                return;
+            }
+            sessions_.current_history() = std::move(log);
+            if (!sessions_.persist_current()) error = tr("storage_error");
+            if (!error.empty()) {
+                finalize_error(error);
+                error_occurred.emit(error);
+                return;
+            }
             finalize_success();
             finished.emit();
-        });
+        }, true);
     });
 }
 
 void ChatViewModel::stop() {
-    stop_ = true;
-    if (worker_ && worker_->joinable()) {
-        worker_->join();
-    }
-    worker_.reset();
-    stop_ = false;
+    if (running_ || compacting_) stop_.request_stop();
+}
+
+void ChatViewModel::finish_cancelled() {
     running_ = false;
     compacting_ = false;
+    reload_messages();
     busy = false;
 }
 
-// ── Finalize ────────────────────────────────────────────────────────────────
 void ChatViewModel::finalize_success() {
     if (streaming_row_) {
         streaming_row_->text = streaming_text.get();
@@ -249,7 +226,6 @@ void ChatViewModel::finalize_success() {
     running_ = false;
     phase_text = "";
     streaming_text = "";
-    sessions_.persist_current();
     maybe_compact();
     if (!compacting_) busy = false;
 }
@@ -263,86 +239,64 @@ void ChatViewModel::finalize_error(const std::string& err) {
         push_assistant(tr("msg_error_prefix") + err);
     }
     running_ = false;
-    busy = false;
     phase_text = tr("phase_error");
     streaming_text = "";
-    sessions_.persist_current();
+    busy = false;
 }
 
 void ChatViewModel::maybe_compact() {
-    // Ported from harness compaction: when the log grows large, replace the
-    // old prefix with a model-generated summary. Never split a tool-call /
-    // tool-result pair, and never summarise the most recent window.
-    constexpr size_t kThreshold = 32;     // messages before considering
-    constexpr size_t kKeepTail = 8;       // recent messages always kept verbatim
-    auto& history = sessions_.current_history();
+    constexpr size_t kThreshold = 32, kKeepTail = 8;
+    const auto& history = sessions_.current_history();
     if (history.size() < kThreshold) return;
-
     size_t cut = history.size() - kKeepTail;
-    while (cut > 1) {
-        const auto& m = history[cut];
-        if (m.role == agent::Role::Tool) { ++cut; break; }   // keep its call
-        break;
-    }
-    if (cut <= 1) return;   // nothing meaningful to compact
-
-    // Build the prefix to summarise: [system] + [cut-1 messages].
-    agent::MessageList prefix;
-    prefix.push_back(history.front());                    // system prompt
-    for (size_t i = 1; i < cut; ++i) prefix.push_back(history[i]);
-
+    while (cut > 1 && history[cut].role == agent::Role::Tool) --cut;
+    if (cut <= 1) return;
+    agent::MessageList prefix(history.begin(), history.begin() + static_cast<std::ptrdiff_t>(cut));
     if (worker_ && worker_->joinable()) worker_->join();
-    worker_.reset();
-    const std::string old_phase = phase_text.get();
+    stop_ = std::stop_source{};
+    const Turn turn{lifetime_, stop_.get_token(), sessions_.current_id()};
     compacting_ = true;
-    busy = true;
     phase_text = tr("phase_compacting");
-
-    worker_ = std::make_unique<std::thread>([this, prefix, cut, old_phase] {
+    worker_ = std::make_unique<std::thread>([this, turn, prefix = std::move(prefix), cut] {
         std::string summary;
-        bool ok = false;
-        try {
-            summary = engine_.summarize(prefix);
-            ok = true;
-        } catch (const std::exception&) { /* keep history as-is on failure */ }
-        post_to_ui([this, prefix, cut, summary, ok, old_phase] {
+        try { summary = engine_.summarize(prefix, turn.stop); }
+        catch (const std::exception&) { /* keep the original history */ }
+        turn.post([this, turn, cut, summary] {
+            if (turn.stop.stop_requested() || sessions_.current_id() != turn.session) {
+                finish_cancelled();
+                return;
+            }
+            auto& current = sessions_.current_history();
+            phase_text = "";
+            if (!summary.empty() && current.size() >= cut) {
+                agent::MessageList compacted{current.front()};
+                compacted.push_back({agent::Role::System, tr("msg_compacted") + summary, {}, "", "", false});
+                compacted.insert(compacted.end(), current.begin() + static_cast<std::ptrdiff_t>(cut), current.end());
+                current.swap(compacted);
+                if (sessions_.persist_current()) reload_messages();
+                else {
+                    current.swap(compacted);
+                    error_occurred.emit(tr("storage_error"));
+                }
+            }
             compacting_ = false;
             busy = false;
-            phase_text = old_phase;
-            if (!ok || summary.empty()) return;
-
-            // Replace history_[1..cut) with a single system-compaction note.
-            auto& history = sessions_.current_history();
-            agent::MessageList compacted;
-            compacted.push_back(history.front());
-            compacted.push_back({agent::Role::System,
-                tr("msg_compacted") + summary, {}, "", "", false});
-            for (size_t i = cut; i < history.size(); ++i)
-                compacted.push_back(history[i]);
-            history = std::move(compacted);
-
-            reload_messages();
-            sessions_.persist_current();
-        });
+        }, true);
     });
 }
 
 void ChatViewModel::push_user(const std::string& text) {
-    messages.push_back(std::make_shared<UiMessage>(
-        UiMessage{agent::Role::User, "You", tr("msg_user"),
-                  text, false, ""}));
+    messages.push_back(std::make_shared<UiMessage>(UiMessage{agent::Role::User, "You", tr("msg_user"),
+                                                            text, false, ""}));
 }
 
 void ChatViewModel::push_assistant(const std::string& text) {
-    messages.push_back(std::make_shared<UiMessage>(
-        UiMessage{agent::Role::Assistant, "Agent", tr("msg_agent"),
-                  text, false, ""}));
+    messages.push_back(std::make_shared<UiMessage>(UiMessage{agent::Role::Assistant, "Agent", tr("msg_agent"),
+                                                            text, false, ""}));
 }
 
 void ChatViewModel::push_tool(const agent::ToolCallRecord& rec) {
     trace_.add(rec);
-    messages.push_back(std::make_shared<UiMessage>(
-        UiMessage{agent::Role::Tool, "Tool",
-                  tr("msg_tool_prefix") + rec.name,
-                  rec.args + "  →  " + rec.result, true, rec.name}));
+    messages.push_back(std::make_shared<UiMessage>(UiMessage{agent::Role::Tool, "Tool",
+        tr("msg_tool_prefix") + rec.name, rec.args + "  →  " + rec.result, true, rec.name}));
 }

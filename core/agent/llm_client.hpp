@@ -11,7 +11,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent/model.hpp"
@@ -30,6 +32,10 @@ struct StreamEvent {
 class LlmClient {
 public:
     virtual ~LlmClient() = default;
+    void set_stop_token(std::stop_token token) { stop_ = std::move(token); }
+protected:
+    std::stop_token stop_;
+public:
 
     // Provider config common to every OpenAI-compatible endpoint.
     struct Config {
@@ -38,6 +44,7 @@ public:
         std::string model;         // e.g. deepseek-chat / gpt-4o-mini / qwen-plus
         int         timeout_sec{120};
         bool        verify_ssl{true};
+        bool        streaming{true};
     };
 
     // Non-streaming completion: returns final assistant content.

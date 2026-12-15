@@ -145,6 +145,31 @@ void verify_localization() {
         if (item.id == current_id) preserved = item.title == "Explicit title";
     }
     require(preserved, "explicit session title survives reopening");
+
+    const std::string mixed = std::string(23, 'x') + "书名";
+    sessions.current_history().push_back({agent::Role::User, mixed, {}, "", "", false});
+    sessions.persist_current();
+    require(sessions.load(current_id).at(0).content == mixed, "mixed title must not truncate the file");
+    sessions.current_history().push_back({agent::Role::User, "second", {}, "", "", false});
+    sessions.create_session();
+    require(sessions.load(current_id).size() == 2, "new chat saves the outgoing session");
+    const auto active = sessions.current_id();
+    auto file = session_directory / (current_id + ".json");
+    const std::string bad = R"({"messages":[{"role":"user","content":"good"},{"content":42}]})";
+    { std::ofstream out(file, std::ios::binary); out << bad; }
+    require(!sessions.switch_session(current_id), "invalid input must reject the switch");
+    require(sessions.persist_current(), "the previous session is still writable");
+    std::ifstream original(file, std::ios::binary);
+    const std::string bytes(std::istreambuf_iterator<char>{original}, {});
+    require(sessions.current_id() == active && bytes == bad,
+            "an unreadable session cannot become an empty writable session");
+    sessions.current_history().push_back({agent::Role::User, "safe", {}, "", "", false});
+    require(sessions.persist_current(), "persist prior contents");
+    sessions.current_history().front().content = std::string(1, static_cast<char>(0xff));
+    require(!sessions.persist_current() && sessions.load(active).at(0).content == "safe",
+            "serialization failure preserves the last good document");
+    agent::SessionStore blocked(locale, file.string());
+    require(blocked.current_id().empty() && blocked.create().empty(), "no phantom ID on create failure");
 }
 
 } // namespace

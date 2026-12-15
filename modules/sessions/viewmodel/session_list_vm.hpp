@@ -25,9 +25,9 @@ public:
     aria::Property<std::string>                     current_id;
 
     // ── Actions (called by the View) ───────────────────────────────────────
-    void new_session()    { store_.create_session(); }
-    void switch_session(const std::string& id) { store_.switch_session(id); }
-    void delete_session(const std::string& id) { store_.delete_session(id); }
+    bool new_session() { return store_.create_session(); }
+    bool switch_session(const std::string& id) { return store_.switch_session(id); }
+    bool delete_session(const std::string& id) { return store_.delete_session(id); }
 
 private:
     void refresh();

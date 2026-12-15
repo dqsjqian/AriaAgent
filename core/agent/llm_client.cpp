@@ -174,12 +174,12 @@ exchange_task(Mira::EventLoop& loop,
               const std::string& request_body,
               const std::string& auth_header,
               int timeout_sec,
-              const ChunkSink& on_chunk) {
+              const ChunkSink& on_chunk, std::stop_token stop) {
     using namespace Mira;
     ExchangeOutcome out;
 
     const auto timeout = std::chrono::seconds(timeout_sec > 0 ? timeout_sec : 120);
-    const OperationOptions io{.stop = {}, .deadline = Mira::EventLoop::Clock::now() + timeout};
+    const OperationOptions io{.stop = stop, .deadline = Mira::EventLoop::Clock::now() + timeout};
 
     auto resolved = co_await resolver.resolve(
         loop, Mira::transport::ResolveQuery{ep.host, std::to_string(ep.port)}, io);
@@ -193,7 +193,7 @@ exchange_task(Mira::EventLoop& loop,
     Error connect_error{};
     for (const auto& candidate : *resolved) {
         auto connected = co_await transport::tcp::connect(
-            loop, candidate, {}, OperationOptions{.stop = {}, .deadline = io.deadline});
+            loop, candidate, {}, io);
         if (connected) {
             socket = std::move(*connected);
             break;
@@ -213,7 +213,7 @@ exchange_task(Mira::EventLoop& loop,
     request.headers.append("Host", host_header);
     request.headers.append("Authorization", auth_header);
     request.headers.append("Content-Type", "application/json");
-    request.headers.append("Accept", "text/event-stream");
+    request.headers.append("Accept", on_chunk ? "text/event-stream" : "application/json");
     request.headers.append("Connection", "close");
 
     const std::span<const std::byte> body_bytes{
@@ -292,7 +292,7 @@ ExchangeOutcome run_exchange(const Endpoint& ep,
                              const std::string& request_body,
                              const std::string& auth_header,
                              int timeout_sec,
-                             const ChunkSink& on_chunk) {
+                             const ChunkSink& on_chunk, std::stop_token stop) {
     using namespace Mira;
     auto loop = EventLoop::create();
     if (!loop) throw std::runtime_error("EventLoop creation failed");
@@ -305,7 +305,7 @@ ExchangeOutcome run_exchange(const Endpoint& ep,
     auto exchange_root = [&]() -> Task<void> {
         outcome = co_await exchange_task(*loop, *resolver, ep, host_header,
                                          request_body, auth_header, timeout_sec,
-                                         on_chunk);
+                                         on_chunk, stop);
     };
     Task<void> root = exchange_root();
     // Blocks until the exchange finishes and rethrows task exceptions — the
@@ -337,7 +337,7 @@ std::string OpenAiCompatClient::complete(const MessageList& messages,
         ep.port == (ep.is_https ? 443 : 80) ? ep.host
                                             : ep.host + ":" + std::to_string(ep.port);
     auto outcome = run_exchange(ep, host_header, body.dump(), auth_header_,
-                                cfg_.timeout_sec, {});
+                                cfg_.timeout_sec, {}, stop_);
     if (!outcome.error.empty()) {
         throw std::runtime_error("LLM request failed for " + ep.host + ep.path +
                                  ": " + outcome.error);
@@ -363,7 +363,7 @@ void OpenAiCompatClient::complete_stream(
 
     json body;
     body["model"] = cfg_.model;
-    body["stream"] = true;
+    body["stream"] = cfg_.streaming;
     json arr = json::array();
     for (const auto& m : messages) arr.push_back(m.to_json());
     body["messages"] = std::move(arr);
@@ -395,7 +395,8 @@ void OpenAiCompatClient::complete_stream(
             json chunk = json::parse(payload);
             auto& choice = chunk["choices"][0];
             StreamEvent e;
-            if (choice.contains("delta") && choice["delta"].contains("content")) {
+            if (choice.contains("delta") && choice["delta"].contains("content") &&
+                choice["delta"]["content"].is_string()) {
                 e.delta = choice["delta"]["content"].get<std::string>();
             }
             if (choice.contains("finish_reason") &&
@@ -467,14 +468,32 @@ void OpenAiCompatClient::complete_stream(
         ep.port == (ep.is_https ? 443 : 80) ? ep.host
                                             : ep.host + ":" + std::to_string(ep.port);
     auto outcome = run_exchange(ep, host_header, body.dump(), auth_header_,
-                                cfg_.timeout_sec, receiver);
+                                cfg_.timeout_sec, cfg_.streaming ? receiver : ChunkSink{}, stop_);
     if (!outcome.error.empty()) {
         throw std::runtime_error("LLM stream failed for " + ep.host + ep.path +
                                  ": " + outcome.error);
     }
     if (outcome.status != 200) {
         throw std::runtime_error("LLM HTTP " + std::to_string(outcome.status) +
-                                 ": " + http_error_detail(response_preview));
+                                 ": " + http_error_detail(cfg_.streaming ? response_preview : outcome.body));
+    }
+    if (!cfg_.streaming) {
+        const auto parsed = json::parse(outcome.body);
+        const auto& choice = parsed.at("choices").at(0);
+        const auto& message = choice.at("message");
+        StreamEvent event;
+        if (message.contains("content") && message.at("content").is_string())
+            event.delta = message.at("content").get<std::string>();
+        if (message.contains("tool_calls")) {
+            for (const auto& tc : message.at("tool_calls")) {
+                const auto& fn = tc.at("function");
+                event.tool_calls.push_back({tc.value("id", ""), fn.at("name").get<std::string>(),
+                                            fn.value("arguments", "{}")});
+            }
+        }
+        event.finish = true;
+        event.finish_reason = choice.value("finish_reason", "stop");
+        on_event(event);
     }
 }
 
@@ -486,6 +505,8 @@ std::unique_ptr<LlmClient> create_llm_client(const LlmClient::Config& overrides)
     cfg.model = overrides.model.empty() ? "deepseek-chat" : overrides.model;
     cfg.timeout_sec = overrides.timeout_sec;
     cfg.verify_ssl = overrides.verify_ssl;
+    cfg.streaming = overrides.streaming;
+    if (const char* v = std::getenv("ARIA_LLM_STREAMING"); v && *v) cfg.streaming = *v != '0';
 
     if (const char* v = std::getenv("ARIA_LLM_BASE_URL"); v && *v) cfg.base_url = v;
     if (const char* v = std::getenv("ARIA_LLM_MODEL"); v && *v) cfg.model = v;

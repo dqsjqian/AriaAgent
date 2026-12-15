@@ -92,6 +92,7 @@ struct MockServer {
             const char* frames[] = {
                 "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+                R"(data: {"choices":[{"delta":{"content":null,"tool_calls":[{"index":0,"id":"case","function":{"name":"calculator","arguments":"{}"}}]}}]})" "\n\n",
                 "data: [DONE]\n\n",
             };
             for (const char* frame : frames) {
@@ -165,10 +166,24 @@ int main() {
         });
         check(streamed == "hello", "complete_stream() reassembles deltas");
         check(finished, "complete_stream() reports the finish event");
+        std::size_t calls = 0;
+        client.complete_stream(messages, {}, [&](const agent::StreamEvent& e) {
+            calls += e.tool_calls.size();
+        });
+        check(calls == 1, "null content keeps the tool call in the same delta");
         check(finish_reason == "stop", "finish_reason is stop");
     } catch (const std::exception& e) {
         std::printf("[FAIL] complete_stream() threw: %s\n", e.what());
         ++failures;
+    }
+
+    {
+        auto non_stream = cfg;
+        non_stream.streaming = false;
+        agent::OpenAiCompatClient once(non_stream);
+        std::string text;
+        once.complete_stream(messages, {}, [&](const agent::StreamEvent& e) { text += e.delta; });
+        check(text == "hello from Mira", "streaming off sends the non-streaming request");
     }
 
     // 3. Exercise Mira 1.x's loop-bound TLS stream and reject a non-TLS peer.

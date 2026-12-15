@@ -63,6 +63,7 @@
     <string name="approve_body">The agent requests permission for a tool:\n\n&lt;b&gt;%1&lt;/b&gt;\n&lt;pre&gt;%2&lt;/pre&gt;\n\nAllow?</string>
 
     <!-- settings dialog -->
+    <string name="storage_error">Read or write failed. Check file contents and directory permissions.</string>
     <string name="settings_title">Settings — AriaAgent</string>
     <string name="nav_general">⚙ General</string>
     <string name="nav_model">◈ Model</string>

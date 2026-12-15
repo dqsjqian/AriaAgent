@@ -2,6 +2,7 @@
 #include "settings_store.hpp"
 
 #include "agent/session_store.hpp"
+#include "agent/atomic_json.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -59,7 +60,7 @@ void SettingsStore::load(SettingsValues& out) const {
     }
 }
 
-void SettingsStore::save(const SettingsValues& v) const {
+bool SettingsStore::save(const SettingsValues& v) const {
     // Persist JSON.
     {
         nlohmann::json doc;
@@ -73,16 +74,16 @@ void SettingsStore::save(const SettingsValues& v) const {
         doc["streaming"]      = v.streaming;
         doc["enter_behavior"] = v.enter_behavior;
         doc["preset"]         = v.preset;
-        std::ofstream f(path(), std::ios::trunc);
-        f << doc.dump(2);
+        if (!write_json(path(), doc)) return false;
     }
-
     apply_runtime(v);
+    return true;
 }
 
 void SettingsStore::apply_runtime(const SettingsValues& v) const {
     set_env("ARIA_LLM_BASE_URL", v.base_url);
     set_env("ARIA_LLM_MODEL", v.model);
+    set_env("ARIA_LLM_STREAMING", v.streaming ? "1" : "0");
     set_env("ARIA_LLM_API_KEY", v.api_key);
     set_env("ARIA_LLM_SYSTEM_PROMPT", v.system_prompt);
 }

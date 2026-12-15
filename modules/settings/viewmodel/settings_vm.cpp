@@ -118,7 +118,7 @@ void SettingsVm::load() {
     locale_context()->set_language(language.get());
 }
 
-void SettingsVm::save() {
+bool SettingsVm::save() {
     if (base_url.get().empty()) base_url = "https://api.deepseek.com";
     if (model.get().empty()) model = "deepseek-chat";
     models = normalize_models(models.get(), model.get());
@@ -143,18 +143,22 @@ void SettingsVm::save() {
     v.streaming      = streaming.get();
     v.enter_behavior = enter_behavior.get();
     v.preset         = preset.get();
-    store_.save(v);
+    if (!store_.save(v)) return false;
 
     // Switch the language (BaseVm + AppText refresh automatically).
     locale_context()->set_language(language.get());
 
     settings_saved.emit();
+    return true;
 }
 
-void SettingsVm::select_model(const std::string& value) {
-    if (value.empty() || value == model.get()) return;
+bool SettingsVm::select_model(const std::string& value) {
+    if (value == model.get()) return true;
     const auto& available = models.get();
-    if (std::find(available.begin(), available.end(), value) == available.end()) return;
+    if (value.empty() || std::find(available.begin(), available.end(), value) == available.end()) return false;
+    const auto previous = model.get();
     model = value;
-    save();
+    if (save()) return true;
+    model = previous;
+    return false;
 }

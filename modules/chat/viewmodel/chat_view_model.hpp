@@ -34,7 +34,8 @@ public:
     ChatViewModel(agent::ToolRegistry& registry,
                   agent::SessionStore& sessions,
                   agent::ToolTraceStore& trace,
-                  std::shared_ptr<aria::i18n::LocaleContext> locale);
+                  std::shared_ptr<aria::i18n::LocaleContext> locale,
+                  std::unique_ptr<agent::LlmClient> client = {});
     ~ChatViewModel() override;
 
     // ── Reactive surface (bound by any view) ───────────────────────────────
@@ -80,7 +81,11 @@ private:
 
     std::shared_ptr<UiMessage>   streaming_row_;
     std::unique_ptr<std::thread> worker_;
-    std::atomic<bool>         stop_{false};
+    // Each operation owns its own cancellation state. A new turn never
+    // re-enables queued callbacks from an older turn.
+    std::stop_source stop_;
+    std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
+    void finish_cancelled();
     std::atomic<bool>         running_{false};
     std::atomic<bool>         compacting_{false};
     std::atomic<bool>         model_settings_dirty_{false};

@@ -63,6 +63,7 @@
     <string name="approve_body">Agent 请求执行需要授权的工具:\n\n&lt;b&gt;%1&lt;/b&gt;\n&lt;pre&gt;%2&lt;/pre&gt;\n\n是否允许?</string>
 
     <!-- settings dialog -->
+    <string name="storage_error">读写失败，请检查文件内容和目录权限。</string>
     <string name="settings_title">设置 — AriaAgent</string>
     <string name="nav_general">⚙ 通用</string>
     <string name="nav_model">◈ 模型</string>

@@ -114,7 +114,8 @@ public:
         int headerH = 0;
         if (!isUser) {
             headerH = 18;
-            QFont f = opt.font; f.setPointSizeF(f.pointSizeF() - 1.5);
+            QFont f = opt.font;
+            if (f.pointSizeF() > 1.5) f.setPointSizeF(f.pointSizeF() - 1.5);
             p->setFont(f);
             p->setPen(isTool ? QColor("#60a5fa") : QColor(g_theme.text_dim));
             const QString head = isTool ? display + " " + tool : display;
@@ -251,7 +252,8 @@ public:
         p->drawText(QRect(bx, r.top() + 2, r.width() - 30, 18),
                     Qt::AlignLeft, name + " " + args);
 
-        QFont normal = opt.font; normal.setPointSizeF(normal.pointSizeF() - 0.5);
+        QFont normal = opt.font;
+        if (normal.pointSizeF() > 0.5) normal.setPointSizeF(normal.pointSizeF() - 0.5);
         p->setFont(normal);
         p->setPen(ok ? QColor(g_theme.text_dim) : QColor("#f09595"));
         p->drawText(QRect(bx, r.top() + 22, r.width() - 30, r.height() - 24),
@@ -526,7 +528,10 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
     setCentralWidget(root_w);
 
     // ── Connections ────────────────────────────────────────────────────────
-    connect(send_btn_, &QPushButton::clicked, this, &MainWindow::on_send);
+    connect(send_btn_, &QPushButton::clicked, this, [this] {
+        if (chat_vm_->busy.get()) on_stop();
+        else on_send();
+    });
     connect(new_chat_btn_, &QPushButton::clicked, this, &MainWindow::on_new_chat);
     connect(traj_btn_, &QPushButton::clicked, this, &MainWindow::toggle_trajectory);
     connect(todo_btn_, &QPushButton::clicked, this, &MainWindow::toggle_todo);
@@ -556,7 +561,11 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
     // Session list: click to switch, context menu to delete.
     connect(session_list_, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
         if (!it) return;
-        sessions_vm_->switch_session(it->data(Qt::UserRole).toString().toStdString());
+        if (chat_vm_->busy.get()) return;
+        if (!sessions_vm_->switch_session(it->data(Qt::UserRole).toString().toStdString())) {
+            refresh_session_list();
+            phase_label_->setText(QString::fromStdString(texts_->text("storage_error")));
+        }
     });
     connect(session_list_, &QListWidget::customContextMenuRequested, this,
             [this](const QPoint& pos) {
@@ -564,8 +573,10 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
         if (!it) return;
         QMenu menu(this);
         auto* del = menu.addAction(QString::fromStdString(texts_->text("delete_session")));
-        if (menu.exec(session_list_->mapToGlobal(pos)) == del) {
-            sessions_vm_->delete_session(it->data(Qt::UserRole).toString().toStdString());
+        const auto id = it->data(Qt::UserRole).toString().toStdString();
+        if (menu.exec(session_list_->mapToGlobal(pos)) == del && !chat_vm_->busy.get() &&
+            !sessions_vm_->delete_session(id)) {
+            phase_label_->setText(QString::fromStdString(texts_->text("storage_error")));
         }
     });
 
@@ -584,9 +595,9 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
         });
     });
 
-    auto busy_sub = chat_vm_->busy.observe([this](bool b, bool) {
+    busy_sub_ = chat_vm_->busy.on_changed([this](bool b) {
         QMetaObject::invokeMethod(this, [this, b] {
-            send_btn_->setEnabled(!b);
+            // The same button remains available to cancel the active turn.
             input_->setEnabled(!b);
             new_chat_btn_->setEnabled(!b);
             session_list_->setEnabled(!b);
@@ -599,13 +610,12 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
                                     : QString::fromStdString(texts_->text("send")));
         });
     });
-    auto phase_sub = chat_vm_->phase_text.observe(
-        [this](const std::string& p, const std::string&) {
+    phase_sub_ = chat_vm_->phase_text.on_changed(
+        [this](const std::string& p) {
             QMetaObject::invokeMethod(this, [this, p] {
                 phase_label_->setText(QString::fromStdString(p));
             });
         });
-    (void)busy_sub; (void)phase_sub;
 
     // Todo panel projection.
     todo_sub_ = todo_vm_->changed.connect([this] {
@@ -623,10 +633,6 @@ MainWindow::MainWindow(ViewModelProvider& vms, ServiceHub& hub, QWidget* parent,
         });
     });
 
-    // Send button doubles as stop while busy.
-    connect(send_btn_, &QPushButton::clicked, this, [this] {
-        if (chat_vm_->busy.get()) chat_vm_->stop();
-    });
 
     // Everything is constructed — restore workspace state, then restyle.
     workspace_root_ = app_settings_->value(
@@ -670,8 +676,8 @@ void MainWindow::on_send() {
     if (chat_vm_->busy.get()) return;
     const QString text = input_->toPlainText().trimmed();
     if (text.isEmpty()) return;
-    input_->clear();
     chat_vm_->send(text.toStdString());
+    if (chat_vm_->busy.get()) input_->clear();
 }
 
 void MainWindow::on_stop() {
@@ -679,8 +685,9 @@ void MainWindow::on_stop() {
 }
 
 void MainWindow::on_new_chat() {
-    sessions_vm_->new_session();   // store emits session_changed → chat reloads
-    phase_label_->setText(QStringLiteral(""));
+    if (chat_vm_->busy.get()) return;
+    phase_label_->setText(sessions_vm_->new_session() ? QString{} :
+                          QString::fromStdString(texts_->text("storage_error")));
 }
 
 void MainWindow::showEvent(QShowEvent* ev) {
@@ -802,7 +809,8 @@ void MainWindow::on_model_select() {
         on_open_settings();
         return;
     }
-    settings_vm_->select_model(selected->data().toString().toStdString());
+    if (!settings_vm_->select_model(selected->data().toString().toStdString()))
+        phase_label_->setText(QString::fromStdString(texts_->text("storage_error")));
 }
 
 void MainWindow::apply_language() {

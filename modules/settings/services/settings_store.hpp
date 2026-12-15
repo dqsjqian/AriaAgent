@@ -35,7 +35,7 @@ public:
     void load(SettingsValues& out) const;
 
     /// Persist `v` to JSON and inject into the process environment.
-    void save(const SettingsValues& v) const;
+    bool save(const SettingsValues& v) const;
 
     /// Apply LLM values to the current process without rewriting the file.
     void apply_runtime(const SettingsValues& v) const;

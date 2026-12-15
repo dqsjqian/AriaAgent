@@ -46,6 +46,8 @@ struct ChatMessage {
     std::string     tool_call_id;     // tool message reference (role==Tool)
     std::string     tool_result;      // tool message content (role==Tool)
     bool            is_streaming{false};
+    // Local trace metadata only: do not add this to provider requests.
+    std::optional<bool> tool_succeeded{};
 
     nlohmann::json to_json() const {
         nlohmann::json j;
@@ -77,6 +79,7 @@ struct ChatMessage {
         j["tool_call_id"] = tool_call_id;
         j["tool_result"] = tool_result;
         j["is_streaming"] = is_streaming;
+        if (tool_succeeded) j["tool_succeeded"] = *tool_succeeded;
         j["tool_calls"] = nlohmann::json::array();
         for (const auto& tc : tool_calls) {
             j["tool_calls"].push_back({{"id", tc.id}, {"name", tc.name}, {"args", tc.args}});
@@ -91,6 +94,7 @@ struct ChatMessage {
         m.tool_call_id = j.value("tool_call_id", "");
         m.tool_result = j.value("tool_result", "");
         m.is_streaming = j.value("is_streaming", false);
+        if (j.contains("tool_succeeded")) m.tool_succeeded = j.at("tool_succeeded").get<bool>();
         if (j.contains("tool_calls")) {
             for (const auto& tc : j["tool_calls"]) {
                 ToolCallInfo info;

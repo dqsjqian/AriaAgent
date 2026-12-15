@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-15
+
+- Preserve the last valid session and settings documents on write failures and report persistence errors to the user.
+- Keep cancelled replies out of replacement sessions. Preserve tool results and failure status across reloads, and avoid blocking shutdown on approval prompts.
+- Build against Aria 3.4.2 and Mira 1.5.0.
+
 ## 0.3.0 — 2026-11-30
 
 - Adopt Aria's localization and application composition modules.

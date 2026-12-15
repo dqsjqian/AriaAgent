@@ -109,6 +109,8 @@ private:
     bool        trajectory_visible_{false};
 
     // aria subscriptions into the VMs (kept alive for the window's lifetime)
+    aria::Subscription busy_sub_;
+    aria::Subscription phase_sub_;
     aria::Subscription session_proj_sub_;
     aria::Subscription error_sub_;
     aria::Subscription lang_sub_;

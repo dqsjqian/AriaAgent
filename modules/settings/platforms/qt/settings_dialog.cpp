@@ -6,6 +6,7 @@
 #include "theme.hpp"
 
 #include <QCheckBox>
+#include <QMessageBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -108,7 +109,7 @@ SettingsDialog::SettingsDialog(SettingsVm* vm, AppText* texts,
           QString::fromUtf8(g_theme.border),
           QString::fromUtf8(g_theme.accent)));
 
-    connect(save_btn, &QPushButton::clicked, this, [this] { save(); accept(); });
+    connect(save_btn, &QPushButton::clicked, this, [this] { save(); });
     connect(cancel_btn, &QPushButton::clicked, this, &QDialog::reject);
 }
 
@@ -261,5 +262,6 @@ void SettingsDialog::save() {
     vm_->streaming      = stream_check_->isChecked();
     vm_->preset         = preset_combo_->currentIndex();
 
-    vm_->save();   // persists + injects env + switches language + notifies shell
+    if (vm_->save()) accept();
+    else QMessageBox::warning(this, windowTitle(), QString::fromStdString(texts_->text("storage_error")));
 }

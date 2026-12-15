@@ -46,7 +46,7 @@ public:
     static std::string base_dir();
 
     // ── Store (session files) ──────────────────────────────────────────────
-    /// Create a new empty session file, returns its id.
+    /// Create a new empty session file. Returns an empty ID on failure.
     std::string create(const std::string& title = {});
 
     /// List all sessions, newest first.
@@ -64,18 +64,18 @@ public:
     const MessageList& current_history() const { return current_history_; }
 
     /// Create a fresh session and switch to it (emits session_changed).
-    void create_session();
+    bool create_session();
 
     /// Switch the current session (persists the outgoing one first;
     /// emits session_changed).
-    void switch_session(const std::string& id);
+    bool switch_session(const std::string& id);
 
     /// Delete a session; if it was current, switch to the newest remaining
     /// (emits session_changed).
-    void delete_session(const std::string& id);
+    bool delete_session(const std::string& id);
 
-    /// Save the current session log (title derived from first user text).
-    void persist_current(const std::string& title_hint = {});
+    /// False on serialization or I/O failure; retain the previous document.
+    bool persist_current(const std::string& title_hint = {});
 
     /// Fired after create/switch/delete — modules reload their projections.
     aria::detail::TypedSignal<> session_changed;
