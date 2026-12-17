@@ -4,7 +4,7 @@
 
 [简体中文](README.md)　·　[Quick start](#guide-quick-start)　·　[Features](#guide-features)　·　[Extend](#guide-extend)　·　[Dependencies](docs/dependency-updates.en.md)
 
-Version 0.3.2　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
+Version 0.3.3　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![Qt6](https://img.shields.io/badge/Qt-6-green.svg)](https://www.qt.io)

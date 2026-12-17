@@ -15,7 +15,7 @@
 
 # The selected SDK environment owns these libraries and their license texts.
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(Mira CONFIG REQUIRED COMPONENTS transport http tls)
+find_package(Mira 1.6.0 CONFIG REQUIRED COMPONENTS client client_tls)
 
 # ── ariaagent_core: engine + tools + i18n + services ───────────────────────
 file(GLOB CORE_SRC CONFIGURE_DEPENDS
@@ -33,9 +33,8 @@ target_link_libraries(ariaagent_core PUBLIC
     aria::app
     aria::async
     nlohmann_json::nlohmann_json
-    Mira::transport
-    Mira::http
-    Mira::tls
+    Mira::client
+    Mira::client_tls
 )
 if(WIN32)
     target_link_libraries(ariaagent_core PUBLIC ws2_32 crypt32)

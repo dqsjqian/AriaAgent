@@ -4,31 +4,23 @@
 // Moonshot/Kimi, Qwen and others. The only DeepSeek-specific bit is the
 // default base_url; everything else is the standard protocol.
 //
-// Transport: Mira (github.com/dqsjqian/Mira) — the same
-// coroutine-native C++23 networking library that powers Aria's HTTP
-// adapter. Calls stay synchronous (they were with cpp-httplib too);
-// internally each exchange drives an EventLoop to completion, resolves
-// the host through Mira's bounded system resolver, and streams the
-// response body chunk by chunk. TLS always verifies the server
-// certificate chain and hostname: Mira ships no insecure bypass.
+// Transport: Mira's HTTP/HTTPS clients own URL parsing, DNS, dialing,
+// verified TLS and HTTP framing. Each synchronous call drives its own
+// EventLoop; SSE delivery happens as the response arrives.
 #include "agent/llm_client.hpp"
 
-#include <mira/core/event_loop.hpp>
-#include <mira/core/task.hpp>
-#include <mira/http/client.hpp>
-#include <mira/transport/resolver.hpp>
-#include <mira/transport/tcp.hpp>
-#include <mira/tls/context.hpp>
-#include <mira/tls/stream.hpp>
+#include <mira/client/http.hpp>
+#include <mira/client/https.hpp>
+#include <mira/tls/error.hpp>
 
 #include <algorithm>
-#include <cctype>
-#include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <map>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -62,66 +54,33 @@ OpenAiCompatClient::OpenAiCompatClient(Config cfg) : cfg_(std::move(cfg)) {
     auth_header_ = "Bearer " + cfg_.api_key;
 }
 
-// ── URL parsing (scheme, host, port, path from base_url) ────────────────────
 namespace {
 
-struct Endpoint {
-    bool is_https = true;
-    std::string host;
-    std::uint16_t port = 443;
-    std::string path;
-};
-
-Endpoint parse_endpoint(std::string url) {
-    while (!url.empty() && std::isspace(static_cast<unsigned char>(url.front()))) {
-        url.erase(url.begin());
-    }
-    while (!url.empty() && std::isspace(static_cast<unsigned char>(url.back()))) {
-        url.pop_back();
-    }
-    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+// Append the provider-specific suffix to the path, not to a query or fragment.
+// Leave authority parsing (including IPv6 and ports) and Host entirely to Mira.
+std::string completion_url(std::string_view base) {
+    constexpr std::string_view whitespace = " \t\r\n\v\f";
+    base = base.substr(0, base.find_last_not_of(whitespace) + 1);
+    if (!base.empty()) base.remove_prefix(base.find_first_not_of(whitespace));
+    if (!base.starts_with("http://") && !base.starts_with("https://")) {
         throw std::invalid_argument("LLM URL must start with http:// or https://");
     }
-
-    Endpoint ep;
-    ep.is_https = url.rfind("https://", 0) == 0;
-    ep.port = ep.is_https ? 443 : 80;
-
-    const auto authority_begin = url.find("://") + 3;
-    const auto path_begin = url.find('/', authority_begin);
-    std::string authority = path_begin == std::string::npos
-        ? url.substr(authority_begin)
-        : url.substr(authority_begin, path_begin - authority_begin);
-    ep.path = path_begin == std::string::npos ? "" : url.substr(path_begin);
-    while (ep.path.size() > 1 && ep.path.back() == '/') ep.path.pop_back();
-    if (authority.empty()) {
+    const auto authority = base.find("://") + 3;
+    const auto path = base.find_first_of("/?#", authority);
+    if (authority == base.size() || path == authority) {
         throw std::invalid_argument("LLM URL is missing a host");
     }
-
-    // Optional :port on the authority.
-    if (const auto colon = authority.rfind(':'); colon != std::string::npos) {
-        const std::string_view port_text(authority.data() + colon + 1,
-                                         authority.size() - colon - 1);
-        int parsed = 0;
-        // Raw pointers, not string_view iterators: MSVC's iterators are class
-        // types and do not bind to from_chars' const char* overloads.
-        const char* first = port_text.data();
-        const char* last = port_text.data() + port_text.size();
-        const auto [end, ec] = std::from_chars(first, last, parsed);
-        if (ec == std::errc{} && end == last && parsed > 0 && parsed <= 65535) {
-            ep.port = static_cast<std::uint16_t>(parsed);
-            authority.resize(colon);
-        }
+    if (base.substr(authority, path - authority).contains('@')) {
+        throw std::invalid_argument("LLM URL must not contain credentials");
     }
-    ep.host = std::move(authority);
-
-    constexpr const char* suffix = "/chat/completions";
-    if (ep.path.size() < std::char_traits<char>::length(suffix) ||
-        ep.path.compare(ep.path.size() - std::char_traits<char>::length(suffix),
-                        std::char_traits<char>::length(suffix), suffix) != 0) {
-        ep.path += suffix;
-    }
-    return ep;
+    auto endpoint = base.substr(0, base.find_first_of("?#"));
+    const auto tail = base.substr(endpoint.size());
+    while (endpoint.ends_with('/')) endpoint.remove_suffix(1);
+    constexpr std::string_view suffix = "/chat/completions";
+    std::string url{endpoint};
+    if (path >= endpoint.size() || !endpoint.substr(path).ends_with(suffix)) url += suffix;
+    url += tail;
+    return url;
 }
 
 std::string http_error_detail(const std::string& body) {
@@ -151,167 +110,89 @@ std::string http_error_detail(const std::string& body) {
     return detail;
 }
 
-// ── Mira exchange ───────────────────────────────────────────────────────
-//
-// One blocking call drives one complete HTTP exchange to completion on a
-// private EventLoop: bounded system resolution, TCP connect, an optional
-// TLS handshake (always verified), the POST, and a chunk-by-chunk body read
-// that feeds `on_chunk` as bytes arrive (SSE stays truly streaming).
-
-struct ExchangeOutcome {
-    long status = 0;
-    std::string body;      // fully accumulated body (non-streaming / error paths)
-    std::string error;     // transport failure description, empty on success
-};
-
 using ChunkSink = std::function<void(std::string_view)>;
 
-Mira::Task<ExchangeOutcome>
-exchange_task(Mira::EventLoop& loop,
-              Mira::transport::Resolver& resolver,
-              const Endpoint& ep,
-              const std::string& host_header,
-              const std::string& request_body,
-              const std::string& auth_header,
-              int timeout_sec,
-              const ChunkSink& on_chunk, std::stop_token stop) {
-    using namespace Mira;
-    ExchangeOutcome out;
-
-    const auto timeout = std::chrono::seconds(timeout_sec > 0 ? timeout_sec : 120);
-    const OperationOptions io{.stop = stop, .deadline = Mira::EventLoop::Clock::now() + timeout};
-
-    auto resolved = co_await resolver.resolve(
-        loop, Mira::transport::ResolveQuery{ep.host, std::to_string(ep.port)}, io);
-    if (!resolved || resolved->empty()) {
-        out.error = "DNS resolution failed for " + ep.host;
-        co_return out;
+std::string run_exchange(const LlmClient::Config& cfg, const std::string& auth_header,
+                         const MessageList& messages, const json& tools,
+                         std::stop_token stop, const ChunkSink& on_chunk = {}) {
+    const auto url = completion_url(cfg.base_url);
+    if (!cfg.verify_ssl) {
+        std::cerr << "[llm] verify_ssl=false is ignored: the Mira transport "
+                     "always verifies TLS certificates\n";
     }
+    json body{{"model", cfg.model}, {"stream", static_cast<bool>(on_chunk)},
+              {"messages", json::array()}};
+    for (const auto& message : messages) body["messages"].push_back(message.to_json());
+    if (!tools.is_null() && !tools.empty()) body["tools"] = tools;
 
-    // Try resolved endpoints in order; the first successful connection wins.
-    std::optional<transport::tcp::Socket> socket;
-    Error connect_error{};
-    for (const auto& candidate : *resolved) {
-        auto connected = co_await transport::tcp::connect(
-            loop, candidate, {}, io);
-        if (connected) {
-            socket = std::move(*connected);
-            break;
-        }
-        connect_error = connected.error();
-    }
-    if (!socket) {
-        out.error = std::string("connect failed for ") + ep.host + ":" +
-                    std::to_string(ep.port) + ": " + connect_error.message();
-        co_return out;
-    }
-
-    Mira::http::Request request;
-    request.method = Mira::http::Method::post;
-    request.target = ep.path;
-    request.version = Mira::http::Version::http_1_1;
-    request.headers.append("Host", host_header);
+    Mira::client::FetchRequest request{.url = url, .method = Mira::http::Method::post,
+                                       .body = body.dump()};
     request.headers.append("Authorization", auth_header);
     request.headers.append("Content-Type", "application/json");
     request.headers.append("Accept", on_chunk ? "text/event-stream" : "application/json");
     request.headers.append("Connection", "close");
 
-    const std::span<const std::byte> body_bytes{
-        reinterpret_cast<const std::byte*>(request_body.data()), request_body.size()};
+    // The client's default 60s ceiling must not shorten the configured LLM timeout.
+    const auto timeout = std::chrono::seconds(cfg.timeout_sec > 0 ? cfg.timeout_sec : 120);
+    Mira::client::Options policy;
+    policy.http.request_timeout = timeout;
+    const Mira::client::FetchOptions options{.timeout = timeout, .stop = stop};
+    auto loop = Mira::EventLoop::create();
+    if (!loop) throw std::runtime_error("EventLoop creation failed: " + loop.error().message());
 
-    // The two stream flavors differ only in the stream type threaded through
-    // ClientConnection; the exchange logic is identical.
-    if (ep.is_https) {
-        auto context = Mira::tls::Context::client();
-        if (!context) {
-            out.error = "TLS context creation failed: " + context.error().message();
-            co_return out;
+    auto failure = [&](const Mira::Error& error) {
+        std::string message = on_chunk ? "LLM stream failed for " : "LLM request failed for ";
+        message += url.substr(0, url.find_first_of("?#")) + ": ";
+        if (error == Mira::tls::Errc::protocol_error ||
+            error == Mira::tls::Errc::certificate_verify_failed) {
+            message += "TLS handshake failed: ";
         }
-        auto tls_stream = Mira::tls::Stream<Mira::transport::tcp::Socket>::create(
-            loop, *socket, *context, ep.host);
-        if (!tls_stream) {
-            out.error = "TLS stream creation failed: " + tls_stream.error().message();
-            co_return out;
-        }
-        auto handshake = co_await tls_stream->handshake(io);
-        if (!handshake) {
-            out.error = "TLS handshake failed: " + handshake.error().message();
-            co_return out;
-        }
-
-        Mira::http::ClientConnection<Mira::tls::Stream<Mira::transport::tcp::Socket>>
-            client(*tls_stream, {.request_timeout = timeout});
-        auto started = co_await client.start(request, body_bytes, io);
-        if (!started) {
-            out.error = "LLM request failed: " + started.error().message();
-            co_return out;
-        }
-        out.status = static_cast<long>(client.response().status);
-        for (;;) {
-            auto chunk = co_await client.read_body();
-            if (!chunk) {
-                out.error = "LLM response read failed: " + chunk.error().message();
-                co_return out;
-            }
-            if (chunk->empty()) break;
-            if (on_chunk) {
-                on_chunk(std::string_view{reinterpret_cast<const char*>(chunk->data()),
-                                          chunk->size()});
-            }
-            out.body.append(reinterpret_cast<const char*>(chunk->data()), chunk->size());
-        }
-        (void)co_await tls_stream->shutdown(io);
-    } else {
-        Mira::http::ClientConnection<Mira::transport::tcp::Socket>
-            client(*socket, {.request_timeout = timeout});
-        auto started = co_await client.start(request, body_bytes, io);
-        if (!started) {
-            out.error = "LLM request failed: " + started.error().message();
-            co_return out;
-        }
-        out.status = static_cast<long>(client.response().status);
-        for (;;) {
-            auto chunk = co_await client.read_body();
-            if (!chunk) {
-                out.error = "LLM response read failed: " + chunk.error().message();
-                co_return out;
-            }
-            if (chunk->empty()) break;
-            if (on_chunk) {
-                on_chunk(std::string_view{reinterpret_cast<const char*>(chunk->data()),
-                                          chunk->size()});
-            }
-            out.body.append(reinterpret_cast<const char*>(chunk->data()), chunk->size());
-        }
-    }
-    co_return out;
-}
-
-ExchangeOutcome run_exchange(const Endpoint& ep,
-                             const std::string& host_header,
-                             const std::string& request_body,
-                             const std::string& auth_header,
-                             int timeout_sec,
-                             const ChunkSink& on_chunk, std::stop_token stop) {
-    using namespace Mira;
-    auto loop = EventLoop::create();
-    if (!loop) throw std::runtime_error("EventLoop creation failed");
-    auto resolver = transport::Resolver::create();
-    if (!resolver) throw std::runtime_error("Resolver creation failed");
-
-    ExchangeOutcome outcome;
-    // Named lambda on purpose: a coroutine called on a temporary closure
-    // would leave the frame's `this` dangling after the full expression.
-    auto exchange_root = [&]() -> Task<void> {
-        outcome = co_await exchange_task(*loop, *resolver, ep, host_header,
-                                         request_body, auth_header, timeout_sec,
-                                         on_chunk, stop);
+        return std::runtime_error(message + error.message());
     };
-    Task<void> root = exchange_root();
-    // Blocks until the exchange finishes and rethrows task exceptions — the
-    // same blocking-call semantics the cpp-httplib implementation had.
-    (void)loop->run_until_complete(std::move(root));
-    return outcome;
+
+    std::string response_body;
+    unsigned status = 0;
+    // Keep the coroutine closure alive until run_until_complete returns.
+    auto exchange = [&](auto client) -> Mira::Task<void> {
+        if (!client) throw failure(client.error());
+        if (!on_chunk) {
+            auto response = co_await client->request(std::move(request), options);
+            if (!response) throw failure(response.error());
+            status = response->status;
+            response_body = std::move(response->body);
+            co_return;
+        }
+        auto consume = [&](const Mira::http::Response& head,
+                           std::span<const std::byte> bytes) -> Mira::Result<void> {
+            const std::string_view part{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+            if (head.status == 200) {
+                on_chunk(part);
+            } else {
+                // An error body is never an SSE event. Retain only a bounded preview.
+                response_body.append(part.substr(0, 4096 - response_body.size()));
+            }
+            return {};
+        };
+        auto response = co_await client->stream(std::move(request), consume, options);
+        if (!response) throw failure(response.error());
+        status = response->status;
+    };
+
+    Mira::Result<void> ran;
+    if (url.starts_with("https://")) {
+        auto factory = Mira::client::HttpsFactory::create();
+        if (!factory) throw std::runtime_error("TLS context creation failed: " + factory.error().message());
+        ran = loop->run_until_complete(exchange(
+            Mira::client::HttpsClient::create(*loop, std::move(*factory), policy)));
+    } else {
+        ran = loop->run_until_complete(exchange(Mira::client::HttpClient::create(*loop, {}, policy)));
+    }
+    if (!ran) throw failure(ran.error());
+    if (status != 200) {
+        throw std::runtime_error("LLM HTTP " + std::to_string(status) +
+                                 ": " + http_error_detail(response_body));
+    }
+    return response_body;
 }
 
 }  // namespace
@@ -319,35 +200,8 @@ ExchangeOutcome run_exchange(const Endpoint& ep,
 // ── Non-streaming completion ────────────────────────────────────────────────
 std::string OpenAiCompatClient::complete(const MessageList& messages,
                                          const json& tools) {
-    const Endpoint ep = parse_endpoint(cfg_.base_url);
-    if (!cfg_.verify_ssl) {
-        std::cerr << "[llm] verify_ssl=false is ignored: the Mira transport "
-                     "always verifies TLS certificates\n";
-    }
-
-    json body;
-    body["model"] = cfg_.model;
-    body["stream"] = false;
-    json arr = json::array();
-    for (const auto& m : messages) arr.push_back(m.to_json());
-    body["messages"] = std::move(arr);
-    if (!tools.is_null() && !tools.empty()) body["tools"] = tools;
-
-    const std::string host_header =
-        ep.port == (ep.is_https ? 443 : 80) ? ep.host
-                                            : ep.host + ":" + std::to_string(ep.port);
-    auto outcome = run_exchange(ep, host_header, body.dump(), auth_header_,
-                                cfg_.timeout_sec, {}, stop_);
-    if (!outcome.error.empty()) {
-        throw std::runtime_error("LLM request failed for " + ep.host + ep.path +
-                                 ": " + outcome.error);
-    }
-    if (outcome.status != 200) {
-        throw std::runtime_error("LLM HTTP " + std::to_string(outcome.status) +
-                                 ": " + http_error_detail(outcome.body));
-    }
-    json parsed = json::parse(outcome.body);
-    return parsed["choices"][0]["message"]["content"].get<std::string>();
+    const auto body = run_exchange(cfg_, auth_header_, messages, tools, stop_);
+    return json::parse(body).at("choices").at(0).at("message").at("content").get<std::string>();
 }
 
 // ── Streaming completion (true token-by-token) ──────────────────────────────
@@ -355,25 +209,10 @@ void OpenAiCompatClient::complete_stream(
     const MessageList& messages,
     const json& tools,
     const std::function<void(const StreamEvent&)>& on_event) {
-    const Endpoint ep = parse_endpoint(cfg_.base_url);
-    if (!cfg_.verify_ssl) {
-        std::cerr << "[llm] verify_ssl=false is ignored: the Mira transport "
-                     "always verifies TLS certificates\n";
-    }
-
-    json body;
-    body["model"] = cfg_.model;
-    body["stream"] = cfg_.streaming;
-    json arr = json::array();
-    for (const auto& m : messages) arr.push_back(m.to_json());
-    body["messages"] = std::move(arr);
-    if (!tools.is_null() && !tools.empty()) body["tools"] = tools;
-
     // Accumulate raw SSE chunks; parse "data: {...}" lines as they arrive.
     // Tool-call deltas: OpenAI streams each tool_call split across chunks,
     // identified by an integer index — merge fragments by that index.
     std::string sse_buffer;
-    std::string response_preview;
     std::map<int, ToolCallInfo> tool_acc;
     auto emit_line = [&](const std::string& line) {
         if (line.empty()) return;
@@ -391,10 +230,10 @@ void OpenAiCompatClient::complete_stream(
             on_event(e);
             return;
         }
+        StreamEvent e;
         try {
             json chunk = json::parse(payload);
             auto& choice = chunk["choices"][0];
-            StreamEvent e;
             if (choice.contains("delta") && choice["delta"].contains("content") &&
                 choice["delta"]["content"].is_string()) {
                 e.delta = choice["delta"]["content"].get<std::string>();
@@ -439,21 +278,17 @@ void OpenAiCompatClient::complete_stream(
                 }
                 tool_acc.clear();
             }
-            on_event(e);
-        } catch (const std::exception& ex) {
-            (void)ex;   // skip malformed chunk, keep streaming
+        } catch (const json::exception&) {
+            return;  // skip malformed chunk, keep streaming
         }
+        on_event(e);
     };
 
-    // True streaming: Mira hands raw body chunks to this sink as they
-    // arrive from the socket.
+    const auto stop = stop_;
     ChunkSink receiver = [&](std::string_view data) {
-        const auto take = std::min<std::size_t>(data.size(),
-                                                4096 - std::min<std::size_t>(response_preview.size(), 4096));
-        if (take > 0) response_preview.append(data.substr(0, take));
         sse_buffer.append(data);
         size_t pos = 0;
-        while (true) {
+        while (!stop.stop_requested()) {
             size_t nl = sse_buffer.find('\n', pos);
             if (nl == std::string::npos) break;
             std::string line = sse_buffer.substr(pos, nl - pos);
@@ -464,21 +299,10 @@ void OpenAiCompatClient::complete_stream(
         sse_buffer.erase(0, pos);
     };
 
-    const std::string host_header =
-        ep.port == (ep.is_https ? 443 : 80) ? ep.host
-                                            : ep.host + ":" + std::to_string(ep.port);
-    auto outcome = run_exchange(ep, host_header, body.dump(), auth_header_,
-                                cfg_.timeout_sec, cfg_.streaming ? receiver : ChunkSink{}, stop_);
-    if (!outcome.error.empty()) {
-        throw std::runtime_error("LLM stream failed for " + ep.host + ep.path +
-                                 ": " + outcome.error);
-    }
-    if (outcome.status != 200) {
-        throw std::runtime_error("LLM HTTP " + std::to_string(outcome.status) +
-                                 ": " + http_error_detail(cfg_.streaming ? response_preview : outcome.body));
-    }
-    if (!cfg_.streaming) {
-        const auto parsed = json::parse(outcome.body);
+    if (cfg_.streaming) {
+        run_exchange(cfg_, auth_header_, messages, tools, stop, receiver);
+    } else {
+        const auto parsed = json::parse(run_exchange(cfg_, auth_header_, messages, tools, stop));
         const auto& choice = parsed.at("choices").at(0);
         const auto& message = choice.at("message");
         StreamEvent event;

@@ -11,7 +11,7 @@ and [English update guide](docs/dependency-updates.en.md).
 | Component | Current resolution | License | Use |
 |---|---|---|---|
 | [Aria](https://github.com/dqsjqian/Aria) | 3.5.0 | MIT | Framework, bindings and Qt adapter. |
-| [Mira](https://github.com/dqsjqian/Mira) | 1.5.0 | MIT | HTTP/1.1 and TLS client transport; HTTP/2 and HTTP/3 are disabled. |
+| [Mira](https://github.com/dqsjqian/Mira) | 1.6.0 | MIT | HTTP/1.1 and TLS client transport; HTTP/2 and HTTP/3 are disabled. |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | Messages, tools, settings and storage. |
 | [OpenSSL](https://github.com/openssl/openssl) | 4.1.0 | Apache-2.0 | TLS through Mira; the bundled source build is static. |
 | [Qt Core, Gui and Widgets](https://doc.qt.io/qt-6/licensing.html) | Selected installed Qt 6 SDK | LGPL-3.0-only, with GPL/commercial alternatives as specified upstream | Desktop UI and platform plugins. |
@@ -19,13 +19,13 @@ and [English update guide](docs/dependency-updates.en.md).
 
 Aria's selected [LICENSE](https://github.com/dqsjqian/Aria/blob/v3.5.0/LICENSE)
 and third-party notices apply to its code. Mira's
-[LICENSE](https://github.com/dqsjqian/Mira/blob/v1.5.0/LICENSE)
+[LICENSE](https://github.com/dqsjqian/Mira/blob/v1.6.0/LICENSE)
 credits Copyright (c) 2026 dqsjqian. nlohmann/json's
 [LICENSE.MIT](https://github.com/nlohmann/json/blob/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT)
 credits Copyright (c) 2013–2025 Niels Lohmann; embedded MIT portions additionally
 credit Evan Nemerson (2016–2021, Hedley), Florian Loitsch (2009, `to_chars`),
 Björn Hoehrmann (2008–2009), and The Abseil Authors (2018).
-Mira 1.5.0 also supplies its own third-party inventory; WebSocket, HTTP/2 and
+Mira 1.6.0 also supplies its own third-party inventory; WebSocket, HTTP/2 and
 HTTP/3 are disabled here, so their zlib/ng-series dependencies are not added to
 this build. The enabled HTTP/1 and TLS path requires OpenSSL.
 OpenSSL's selected
