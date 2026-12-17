@@ -1,25 +1,14 @@
-<div align="center">
+<h1 align="center"><img src="images/readme-hero.svg" width="100%" alt="AriaAgent · 在一个桌面窗口里查看模型的流式回复、追踪工具调用，并在执行前审批权限。"></h1>
 
-# ✦ AriaAgent
+<p align="center"><strong>在一个桌面窗口里查看模型的流式回复、追踪工具调用，并在执行前审批权限。</strong></p>
 
-[依赖更新完整指南](docs/dependencies.md) — 版本固定、选择性更新、离线、回退与提交步骤。
+[English](README.en.md)　·　[快速开始](#guide-quick-start)　·　[特性](#guide-features)　·　[工具扩展](#guide-extend)　·　[依赖与回退](docs/dependencies.md)
 
-当前版本 **0.3.1** · Aria **3.4.2**
-
-**工业级 C++23 Agent 工具框架 GUI** · 基于 [Aria](https://github.com/dqsjqian/Aria) (C++23 MVVM)
-
-Provider 无关 · 真流式 SSE · 工具调用链可视化 · 权限审批 · MIT License
+版本 0.3.2　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![Qt6](https://img.shields.io/badge/Qt-6-green.svg)](https://www.qt.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](https://github.com/dqsjqian/Aria)
-
-[English](README.en.md) | [简体中文](README.md)
-
-</div>
-
----
 
 ## 这是什么？
 
@@ -27,6 +16,8 @@ Provider 无关 · 真流式 SSE · 工具调用链可视化 · 权限审批 · 
 它不绑定任何一家模型厂商 —— DeepSeek / OpenAI / Kimi / Qwen / GLM 等所有 **OpenAI 兼容端点**开箱即用,换模型只需改一行配置,零代码改动、无需重新编译。
 
 Agent 循环(思考 → 调工具 → 观察 → 再思考)用 C++23 协程实现,UI 层通过 Aria 的响应式引擎(Property / ObservableList)与引擎层彻底解耦。整体设计大量借鉴 DeepSeek 官方 harness 的架构精髓(事件日志 = 唯一事实源、工具 schema 驱动、权限默认拒绝)。
+
+<a id="guide-features"></a>
 
 ## ✨ 特性
 
@@ -106,6 +97,8 @@ AriaAgent/
 **权限弹窗**:VM 只暴露 `approval_ui` 回调接口,由平台壳注入原生对话框
 (QMessageBox / UIAlertController / Android Dialog),VM 永远不弹窗。
 
+<a id="guide-quick-start"></a>
+
 ## 🚀 快速开始
 
 ### 前置
@@ -125,7 +118,7 @@ python scripts/build.py --test
 
 默认从 `dependencies.json` 的已解析锁准备源码和 SDK；构建不自动选择新版本。`FORGEDEPS_HOME` 可覆盖已注册工作区。源码位于工作区 `sources/`，Aria 和第三方产物位于 `build/<name>/<target>/`；应用直接链接此处，每个目标只保留当前产物。版本、编译器、ABI、源码或配方变化会触发显式构建替换，失败保留旧产物。
 
-本地化与应用组装使用 Aria 3.4.2 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.1.11 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
+本地化与应用组装使用 Aria 3.5.0 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.1.11 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
 
 `--aria-root /path/to/Aria`（CMake 的 `ARIA_DIR`，Tutorial 为 `ARIA_ROOT`）提供可编辑源码；其内容仍被哈希并编译进共享 SDK，不再嵌入应用子目录。Qt、NDK 和 Apple SDK 由用户安装，实际工具链与 Qt 内容进入产物身份。更新版本使用 `scripts/ci/update_dependencies.py`，审查并提交锁文件。
 
@@ -193,6 +186,8 @@ $env:ARIA_LLM_MODEL    = "deepseek-chat"
 ```powershell
 python scripts/build.py release
 ```
+
+<a id="guide-extend"></a>
 
 ## 🧩 扩展
 

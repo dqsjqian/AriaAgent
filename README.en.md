@@ -1,25 +1,14 @@
-<div align="center">
+<h1 align="center"><img src="images/readme-hero.svg" width="100%" alt="AriaAgent · Follow every tool call."></h1>
 
-# ✦ AriaAgent
+<p align="center"><strong>Read streaming responses, trace tool calls and approve permissions from a single desktop window.</strong></p>
 
-[Complete dependency update guide](docs/dependency-updates.en.md) — Version pins, selective updates, offline use, rollback and commit steps.
+[简体中文](README.md)　·　[Quick start](#guide-quick-start)　·　[Features](#guide-features)　·　[Extend](#guide-extend)　·　[Dependencies](docs/dependency-updates.en.md)
 
-Current version **0.3.1** · Aria **3.4.2**
-
-**Industrial-grade C++23 Agent Tooling Framework GUI** · Built on [Aria](https://github.com/dqsjqian/Aria) (C++23 MVVM)
-
-Provider-agnostic · True token-level SSE streaming · Tool-call chain visualization · Permission approval · MIT License
+Version 0.3.2　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![Qt6](https://img.shields.io/badge/Qt-6-green.svg)](https://www.qt.io)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](https://github.com/dqsjqian/Aria)
-
-[English](README.en.md) | [简体中文](README.md)
-
-</div>
-
----
 
 ## What is it?
 
@@ -35,6 +24,8 @@ coroutines, and the UI layer is fully decoupled from the engine through Aria's
 reactive core (`Property` / `ObservableList`). The overall design borrows the
 architectural essence of the official DeepSeek harness: event log as the single
 source of truth, schema-driven tools, and fail-closed permissions.
+
+<a id="guide-features"></a>
 
 ## ✨ Features
 
@@ -130,6 +121,8 @@ Localization uses Aria's optional `aria::i18n` component. The platform entry cre
 
 Module factories and cached primary ViewModels use the optional `aria::app` `ViewModelProvider`. The explicit manifest registers statically compiled features, and the app retains registration tokens for their lifetime. This does not implement dynamic-library loading or hot unloading. `IModule`, `ModuleContext`, and concrete platform Views remain application-specific.
 
+<a id="guide-quick-start"></a>
+
 ## 🚀 Quick start
 
 ### Prerequisites
@@ -149,7 +142,7 @@ python scripts/build.py --test
 
 Builds use the recorded `dependencies.json` selection without selecting new releases. `FORGEDEPS_HOME` overrides the registered workspace. Sources live in `sources/`; Aria and third-party SDKs live in `build/<name>/<target>/`. Applications link those prefixes directly. Each target keeps one current artifact; changes to versions, compilers, ABI, source contents or recipes rebuild it transactionally and preserve the previous artifact on failure.
 
-Localization and application composition use Aria 3.4.2's optional `i18n` and `app` components, configured by ForgeRecipes 0.1.11. Build tooling is pinned in `requirements-build.txt`; the Aria version and revision are pinned in `dependencies.json`. Local development can still select explicit Aria sources or a matching installed SDK.
+Localization and application composition use Aria 3.5.0's optional `i18n` and `app` components, configured by ForgeRecipes 0.1.11. Build tooling is pinned in `requirements-build.txt`; the Aria version and revision are pinned in `dependencies.json`. Local development can still select explicit Aria sources or a matching installed SDK.
 
 `--aria-root /path/to/Aria` (CMake `ARIA_DIR`, or Tutorial `ARIA_ROOT`) selects editable sources which are still content-hashed and built into the shared SDK. Qt, NDK and Apple SDKs are installed separately; actual toolchain and Qt contents participate in artifact identity. Use `scripts/ci/update_dependencies.py` to change versions, then review and commit the lock.
 
@@ -216,6 +209,8 @@ $env:ARIA_LLM_MODEL    = "deepseek-chat"
 ```powershell
 python scripts/build.py release
 ```
+
+<a id="guide-extend"></a>
 
 ## 🧩 Extending
 

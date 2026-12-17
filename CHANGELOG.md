@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 — 2026-12-17
+
+- Use Aria 3.5.0's `Feature` for the shared lifecycle base, with a fallback to `ViewModel` for older SDKs.
+- Align CI with the locked Aria revision and add direct links to setup and extension guides in both READMEs.
+
 ## 0.3.1 — 2026-12-15
 
 - Preserve the last valid session and settings documents on write failures and report persistence errors to the user.

@@ -1,6 +1,12 @@
 #pragma once
 
+#if __has_include(<aria/binding/feature.hpp>)
+#include <aria/binding/feature.hpp>
+namespace agent { using FeatureBase = aria::binding::Feature; }
+#else
 #include <aria/binding/view_model.hpp>
+namespace agent { using FeatureBase = aria::binding::ViewModel; }
+#endif
 #include <aria/i18n/i18n.hpp>
 
 #include "i18n/AppLocale.h"
@@ -13,7 +19,7 @@
 
 // The Agent's app-domain convenience layer. Aria owns lookup, dependency
 // tracking, language notifications, and localization subscription lifetime.
-class BaseVm : public aria::binding::ViewModel {
+class BaseVm : public agent::FeatureBase {
 public:
     explicit BaseVm(std::shared_ptr<aria::i18n::LocaleContext> locale)
         : locale_(std::move(locale)), texts_(locale_, std::string(agent::kTextDomain)) {}
