@@ -4,7 +4,7 @@
 
 [English](README.en.md)　·　[快速开始](#guide-quick-start)　·　[特性](#guide-features)　·　[工具扩展](#guide-extend)　·　[依赖与回退](docs/dependencies.md)
 
-版本 0.3.3　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
+版本 0.3.4　·　[Aria 3.5.1](https://github.com/dqsjqian/Aria/releases/tag/v3.5.1)　·　Qt 6 / SSE / OpenAI-compatible API
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![Qt6](https://img.shields.io/badge/Qt-6-green.svg)](https://www.qt.io)
@@ -118,7 +118,7 @@ python scripts/build.py --test
 
 默认从 `dependencies.json` 的已解析锁准备源码和 SDK；构建不自动选择新版本。`FORGEDEPS_HOME` 可覆盖已注册工作区。源码位于工作区 `sources/`，Aria 和第三方产物位于 `build/<name>/<target>/`；应用直接链接此处，每个目标只保留当前产物。版本、编译器、ABI、源码或配方变化会触发显式构建替换，失败保留旧产物。
 
-本地化与应用组装使用 Aria 3.5.0 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.1.12 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
+本地化与应用组装使用 Aria 3.5.1 的 `i18n`、`app` 可选组件，由 ForgeRecipes 0.2.0 配置 SDK。构建工具版本固定在 `requirements-build.txt`，Aria 源码版本与 revision 固定在 `dependencies.json`；本地开发仍可显式覆盖 Aria 源码或使用匹配的已安装 SDK。
 
 `--aria-root /path/to/Aria`（CMake 的 `ARIA_DIR`，Tutorial 为 `ARIA_ROOT`）提供可编辑源码；其内容仍被哈希并编译进共享 SDK，不再嵌入应用子目录。Qt、NDK 和 Apple SDK 由用户安装，实际工具链与 Qt 内容进入产物身份。更新版本使用 `scripts/ci/update_dependencies.py`，审查并提交锁文件。
 

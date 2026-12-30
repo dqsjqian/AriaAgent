@@ -4,7 +4,7 @@
 
 [简体中文](README.md)　·　[Quick start](#guide-quick-start)　·　[Features](#guide-features)　·　[Extend](#guide-extend)　·　[Dependencies](docs/dependency-updates.en.md)
 
-Version 0.3.3　·　[Aria 3.5.0](https://github.com/dqsjqian/Aria/releases/tag/v3.5.0)　·　Qt 6 / SSE / OpenAI-compatible API
+Version 0.3.4　·　[Aria 3.5.1](https://github.com/dqsjqian/Aria/releases/tag/v3.5.1)　·　Qt 6 / SSE / OpenAI-compatible API
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![Qt6](https://img.shields.io/badge/Qt-6-green.svg)](https://www.qt.io)
@@ -142,7 +142,7 @@ python scripts/build.py --test
 
 Builds use the recorded `dependencies.json` selection without selecting new releases. `FORGEDEPS_HOME` overrides the registered workspace. Sources live in `sources/`; Aria and third-party SDKs live in `build/<name>/<target>/`. Applications link those prefixes directly. Each target keeps one current artifact; changes to versions, compilers, ABI, source contents or recipes rebuild it transactionally and preserve the previous artifact on failure.
 
-Localization and application composition use Aria 3.5.0's optional `i18n` and `app` components, configured by ForgeRecipes 0.1.12. Build tooling is pinned in `requirements-build.txt`; the Aria version and revision are pinned in `dependencies.json`. Local development can still select explicit Aria sources or a matching installed SDK.
+Localization and application composition use Aria 3.5.1's optional `i18n` and `app` components, configured by ForgeRecipes 0.2.0. Build tooling is pinned in `requirements-build.txt`; the Aria version and revision are pinned in `dependencies.json`. Local development can still select explicit Aria sources or a matching installed SDK.
 
 `--aria-root /path/to/Aria` (CMake `ARIA_DIR`, or Tutorial `ARIA_ROOT`) selects editable sources which are still content-hashed and built into the shared SDK. Qt, NDK and Apple SDKs are installed separately; actual toolchain and Qt contents participate in artifact identity. Use `scripts/ci/update_dependencies.py` to change versions, then review and commit the lock.
 

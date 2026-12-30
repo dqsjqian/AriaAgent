@@ -15,7 +15,7 @@
 
 # The selected SDK environment owns these libraries and their license texts.
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(Mira 1.6.0 CONFIG REQUIRED COMPONENTS client client_tls)
+find_package(Mira 1.7.0 CONFIG REQUIRED COMPONENTS client client_tls)
 
 # ── ariaagent_core: engine + tools + i18n + services ───────────────────────
 file(GLOB CORE_SRC CONFIGURE_DEPENDS

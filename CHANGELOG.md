@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 — 2026-12-30
+
+- Trust the system certificates by default on macOS, Linux and Windows. HTTPS requests previously failed verification unless `SSL_CERT_FILE` was set, because OpenSSL looked for them in a build directory.
+- Use the prebuilt Aria 3.5.1 and Mira 1.7.0 packages when one matches the toolchain, and build the locked sources otherwise.
+- Update OpenSSL to 4.1.1.
+
 ## 0.3.3 — 2026-12-17
 
 - Send JSON and streaming completions through Mira 1.6.0 with the same timeout, cancellation and TLS verification policy. Do not retain a second copy of the SSE stream or emit events from HTTP error responses.
